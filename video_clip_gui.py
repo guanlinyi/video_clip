@@ -12,6 +12,7 @@
 多段合并：暂存片段 -> 确认顺序 -> 无损合并预览 -> 整体画面编辑 -> 确认导出。
 裁剪记忆：自动恢复上次确认的裁剪框，支持六个自定义命名预设，跨次启动保留。
 播放交互：空格播放/暂停；播放中拖进度条后自动续播，暂停中定位仍保持暂停。
+全屏剪辑：共用起止点，A 暂存合并蓝色标记，D 暂存删除红色标记；点击标记选中，可移除标记。
 独立的格式转换窗口支持视频/图片/混合批量，单文件默认输出到原目录，文件夹默认输出到 output 子目录；仅重名时添加 output_ 前缀。
 """
 
@@ -35,7 +36,7 @@ from functools import lru_cache
 from fractions import Fraction
 from pathlib import Path
 if __name__=="__main__" and sys.stdout is not None:
-    print("[START] video_clip_gui v10",flush=True)
+    print("[START] video_clip_gui v13",flush=True)
 
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, colorchooser, simpledialog
@@ -885,7 +886,8 @@ class VideoPreview(ttk.Frame):
     """可在长视频和某个待编辑片段的区间中播放、定位及逐帧浏览。"""
 
     def __init__(self, parent, max_size=(800,460), fullscreen=False,
-                 on_position=None, playback_cap=PREVIEW_FPS,audio_var=None):
+                 on_position=None, playback_cap=PREVIEW_FPS,audio_var=None,
+                 controls_host=None,tools_host=None,status_host=None):
         super().__init__(parent,style="Player.TFrame" if fullscreen else "TFrame")
         self.max_size=max_size
         self.fullscreen=fullscreen
@@ -893,6 +895,7 @@ class VideoPreview(ttk.Frame):
         self.playback_cap=playback_cap
         self.playback_fps=playback_cap
         frame_style="Player.TFrame" if fullscreen else "TFrame"
+        external=controls_host is not None and tools_host is not None and status_host is not None
         button_style="Player.TButton" if fullscreen else "TButton"
         label_style="Player.TLabel" if fullscreen else "TLabel"
         self.info=None
@@ -940,31 +943,52 @@ class VideoPreview(ttk.Frame):
         self.slider.bind("<ButtonPress-1>",self._slider_press)
         self.slider.bind("<B1-Motion>",self._slider_drag)
         self.slider.bind("<ButtonRelease-1>",self._slider_release)
-        bar=ttk.Frame(self,style=frame_style)
+        bar=ttk.Frame(controls_host if external else self,style=frame_style)
         self.control_bar=bar
-        bar.pack(fill="x",pady=(7,0))
+        if external:
+            bar.pack(side="left",fill="x")
+            skip_row=ttk.Frame(tools_host,style=frame_style)
+            skip_row.pack(side="left",padx=(0,8))
+            goto_row=ttk.Frame(tools_host,style=frame_style)
+            goto_row.pack(side="left")
+        else:
+            bar.pack(fill="x",pady=(7,0))
+            skip_row=goto_row=bar
         self.play_text=tk.StringVar(value="播放")
-        self.play_btn=ttk.Button(bar,textvariable=self.play_text,command=self.toggle_play,width=8,style=button_style)
+        self.play_btn=ttk.Button(bar,textvariable=self.play_text,command=self.toggle_play,width=8,
+                                 style="Accent.TButton" if external else button_style)
         self.play_btn.pack(side="left")
         self.canvas.bind("<ButtonPress-1>",lambda e:self.canvas.focus_set(),add="+")
         for label,delta,frame in [("−1 秒",-1,False),("上一帧",-1,True),
                                   ("下一帧",1,True),("+1 秒",1,False)]:
-            ttk.Button(bar,text=label,width=8,style=button_style,command=lambda d=delta,f=frame:self.step_by(d,f)).pack(side="left",padx=(4,0))
+            parent=bar if frame or not external else skip_row
+            ttk.Button(parent,text=label,width=6 if external else 8,style=button_style,
+                       command=lambda d=delta,f=frame:self.step_by(d,f)).pack(side="left",padx=(4,0))
         self.time_var=tk.StringVar(value="00:00:00.000")
-        self.time_entry=ttk.Entry(bar,textvariable=self.time_var,width=15)
-        self.time_entry.pack(side="left",padx=(9,4))
+        self.time_entry=ttk.Entry(goto_row,textvariable=self.time_var,width=15)
+        self.time_entry.pack(side="left",padx=(4 if external else 9,4))
         self.time_entry.bind("<Return>",lambda e:self.go_to())
         self.time_entry.bind("<FocusIn>",lambda e:self.pause())
-        ttk.Button(bar,text="跳转",command=self.go_to,width=6,style=button_style).pack(side="left")
+        ttk.Button(goto_row,text="跳转",command=self.go_to,width=6,style=button_style).pack(side="left")
         self.status=tk.StringVar(value="未加载视频")
-        status_row=ttk.Frame(self,style=frame_style)
-        status_row.pack(fill="x",pady=(6,0))
-        ttk.Label(status_row,textvariable=self.status,style=label_style,foreground="#a6b7c7" if fullscreen else "#64748b",wraplength=max(180,self.max_size[0]-260)).pack(side="left",fill="x",expand=True)
-        self.audio_btn=ttk.Checkbutton(status_row,text="播放原声",variable=self.audio_var,
+        status_row=ttk.Frame(status_host if external else self,style=frame_style)
+        if external:
+            status_row.pack(side="right",fill="x",expand=True)
+        else:
+            status_row.pack(fill="x",pady=(6,0))
+        ttk.Label(status_row,textvariable=self.status,style=label_style,
+                  foreground="#a6b7c7" if fullscreen else "#64748b",
+                  wraplength=max(160,min(340,self.max_size[0]//3)) if external else max(180,self.max_size[0]-260)
+                  ).pack(side="left",fill="x",expand=True)
+        self.audio_btn=ttk.Checkbutton(skip_row if external else status_row,text="播放原声",variable=self.audio_var,
                                        command=self.toggle_audio,style="Player.TCheckbutton" if fullscreen else "TCheckbutton",state="disabled")
-        self.audio_btn.pack(side="right",padx=(6,0))
-        ttk.Label(status_row,text="空格：播放/暂停",style=label_style,
-                  foreground="#a6b7c7" if fullscreen else "#64748b").pack(side="right",padx=(6,0))
+        self.audio_btn.pack(side="left" if external else "right",padx=(6,0))
+        if external:
+            ttk.Label(bar,text="空格：播放/暂停  ←/→：逐帧",style=label_style,
+                      foreground="#a6b7c7").pack(side="left",padx=(8,0))
+        else:
+            ttk.Label(status_row,text="空格：播放/暂停",style=label_style,
+                      foreground="#a6b7c7" if fullscreen else "#64748b").pack(side="right",padx=(6,0))
         self._poll_id=self.after(15,self._poll)
 
     @property
@@ -1286,29 +1310,98 @@ def clamp_range_mark(which,position,start,end,duration,step):
     return max(position,min(duration,max(0,start)+step))
 
 
+def split_delete_ranges(duration, ranges):
+    """返回规范化删除区间及其补集，保留部分始终按原视频时间排序。"""
+    if not math.isfinite(duration) or duration<=0:
+        raise ValueError("视频时长无效。")
+    eps=1e-7
+    ordered=[]
+    for start,end in ranges:
+        if not (math.isfinite(start) and math.isfinite(end)
+                and -eps<=start<end<=duration+1e-6):
+            raise ValueError("删除区间必须位于视频内，结束时间须大于开始时间。")
+        start,end=max(0.,start),min(duration,end)
+        if end-start>eps:
+            ordered.append((start,end))
+    deleted=[]
+    for start,end in sorted(ordered):
+        if deleted and start<=deleted[-1][1]+eps:
+            deleted[-1]=(deleted[-1][0],max(end,deleted[-1][1]))
+        else:
+            deleted.append((start,end))
+    kept=[]
+    cursor=0.
+    for start,end in deleted:
+        if start-cursor>eps:
+            kept.append((cursor,start))
+        cursor=end
+    if duration-cursor>eps:
+        kept.append((cursor,duration))
+    return deleted,kept
+
+
+def deletion_tasks(info,ranges):
+    """只生成时间裁剪任务；不继承已有片段各自的画面裁剪/打码/文字。"""
+    deleted,kept=split_delete_ranges(info.duration,ranges)
+    if not deleted:
+        raise ValueError("请先添加至少一个要剪掉的区间。")
+    if not kept:
+        raise ValueError("删除区间已覆盖整个视频，请缩短或撤销部分区间。")
+    tasks=[ClipTask(auto_name(info,start,end),start,end) for start,end in kept]
+    for task in tasks:
+        validate_task(task,info)
+    return tasks
+
+
+def timeline_hit_range(ranges,x,duration,width,current=None):
+    """按绘制的像素范围命中；重叠区间再次点击时循环选择各个原始标记。"""
+    right=max(19,width-18)
+    hits=[]
+    for i,(a,b) in enumerate(ranges):
+        x1=timeline_x(a,duration,width)
+        x2=min(right,max(x1+2,timeline_x(b,duration,width)))
+        if x1-2<=x<=x2+2:
+            hits.append(i)
+    if not hits:
+        return None
+    return hits[(hits.index(current)-1)%len(hits)] if current in hits else hits[-1]
+
+
+def fullscreen_preview_budget(screen_width,screen_height,header_height,dock_height,timeline_height):
+    """按 Tk 实际请求的控件高度预留底部空间，避免视频挤掉播放按钮。"""
+    return max(1,screen_width-28),max(1,screen_height-header_height-dock_height-timeline_height-20)
+
+
 class RangeTimeline(tk.Canvas):
-    """全屏时间轴：播放头、已选范围、可拖动的入点和出点。"""
-    def __init__(self,parent,on_seek,on_mark):
-        super().__init__(parent,height=75,bg="#131b25",highlightthickness=0,bd=0)
+    """全屏时间轴：播放头、IN/OUT、可点击选中的蓝色合并/红色删除标记。"""
+    TRACKS=(("merge",44,59,"#4c91e8","#9ac7ff"),("delete",62,77,"#c53f4f","#ff9a9f"))
+
+    def __init__(self,parent,on_seek,on_mark,on_select=None):
+        super().__init__(parent,height=98,bg="#131b25",highlightthickness=0,bd=0)
         self.on_seek=on_seek
         self.on_mark=on_mark
+        self.on_select=on_select
         self.duration=1.0
         self.position=0.0
         self.start=0.0
         self.end=1.0
         self.saved_ranges=[]
+        self.deleted_ranges=[]
+        self.selected=None
         self.mode=None
         self.bind("<Configure>",lambda e:self.redraw())
         self.bind("<ButtonPress-1>",self.press)
         self.bind("<B1-Motion>",self.drag)
         self.bind("<ButtonRelease-1>",self.release)
 
-    def update_times(self,position,start,end,duration,saved_ranges=None):
+    def update_times(self,position,start,end,duration,saved_ranges=None,deleted_ranges=None,selected=None):
         self.duration=max(.000001,duration)
         self.position=max(0,min(self.duration,position))
         self.start=max(0,min(self.duration,start))
         self.end=max(0,min(self.duration,end))
         if saved_ranges is not None:self.saved_ranges=list(saved_ranges)
+        if deleted_ranges is not None:self.deleted_ranges=list(deleted_ranges)
+        self.selected=selected
         self.redraw()
 
     def redraw(self):
@@ -1329,25 +1422,46 @@ class RangeTimeline(tk.Canvas):
             self.create_text(text_x,9,text=mark,fill=color,font=(FONT[0],9,"bold"))
         self.create_line(px,21,px,42,fill="#ffffff",width=2)
         self.create_oval(px-4,27,px+4,35,fill="#ffffff",outline="")
-        # 单独蓝色轨道显示已暂存区间；绿色为正在调整的范围。
-        self.create_rectangle(left,45,right,56,fill="#273645",outline="")
-        for i,(a,b) in enumerate(self.saved_ranges,1):
-            x1=timeline_x(a,self.duration,w)
-            x2=timeline_x(b,self.duration,w)
-            self.create_rectangle(x1,45,max(x1+2,x2),56,fill="#4c91e8",outline="#9ac7ff")
-            if x2-x1>=18:
-                self.create_text((x1+x2)/2,50,text=str(i),fill="#ffffff",font=(FONT[0],8,"bold"))
+        # 点击彩色条选择原始暂存标记，选中时描白边。删除轨道不合并显示，
+        # 保留重叠标记的独立身份，导出时才计算区间并集。
+        for kind,y1,y2,color,outline in self.TRACKS:
+            ranges=self.saved_ranges if kind=="merge" else self.deleted_ranges
+            self.create_rectangle(left,y1,right,y2,fill="#273645",outline="")
+            order=list(range(len(ranges)))
+            chosen=self.selected[1] if self.selected and self.selected[0]==kind else None
+            if chosen in order:
+                order.remove(chosen)
+                order.append(chosen)
+            for i in order:
+                a,b=ranges[i]
+                x1=timeline_x(a,self.duration,w)
+                x2=min(right,max(x1+2,timeline_x(b,self.duration,w)))
+                selected=i==chosen
+                self.create_rectangle(x1,y1,x2,y2,fill=color,
+                                      outline="#ffffff" if selected else outline,width=2 if selected else 1)
+                if x2-x1>=18:
+                    self.create_text((x1+x2)/2,(y1+y2)/2,text=str(i+1),
+                                     fill="#ffffff",font=(FONT[0],8,"bold"))
         for i in range(5):
             value=self.duration*i/4
             x=timeline_x(value,self.duration,w)
-            self.create_line(x,57,x,60,fill="#6b8196")
+            self.create_line(x,80,x,83,fill="#6b8196")
             anchor="w" if i==0 else "e" if i==4 else "center"
-            self.create_text(x,67,text=format_time(value).split(".")[0],fill="#acbdcb",
+            self.create_text(x,90,text=format_time(value).split(".")[0],fill="#acbdcb",
                              anchor=anchor,font=(FONT[0],8))
 
     def press(self,event):
         self.focus_set()
         w=max(40,self.winfo_width())
+        for kind,y1,y2,_,_ in self.TRACKS:
+            if y1<=event.y<=y2:
+                ranges=self.saved_ranges if kind=="merge" else self.deleted_ranges
+                current=self.selected[1] if self.selected and self.selected[0]==kind else None
+                index=timeline_hit_range(ranges,event.x,self.duration,w,current)
+                self.mode=None
+                if self.on_select is not None:
+                    self.on_select((kind,index) if index is not None else None)
+                return
         sx=timeline_x(self.start,self.duration,w)
         ex=timeline_x(self.end,self.duration,w)
         candidates=[(abs(event.x-sx),"in"),(abs(event.x-ex),"out")]
@@ -1384,8 +1498,11 @@ class FullscreenPlayer(tk.Toplevel):
         self.action=None
         self._closed=False
         self._traces=[]
-        self.stashed_tasks=[]
         self.stash_label=tk.StringVar(master=self,value="")
+        self.delete_label=tk.StringVar(master=self,value="")
+        self.selected_label=tk.StringVar(master=self,value="点击蓝色或红色区间选中")
+        self.selected_mark=None
+        sw,sh=self.winfo_screenwidth(),self.winfo_screenheight()
         self.title("全屏时间选择 · 选段 / 截图")
         self.configure(bg="#131b25")
         self.transient(app.root)
@@ -1401,9 +1518,18 @@ class FullscreenPlayer(tk.Toplevel):
 
         dock=ttk.Frame(self,style="Player.TFrame",padding=(16,8))
         dock.pack(side="bottom",fill="x")
+        play_row=ttk.Frame(dock,style="Player.TFrame")
+        play_row.pack(fill="x",pady=(0,4))
+        play_row.columnconfigure(0,weight=1)
+        primary=ttk.Frame(play_row,style="Player.TFrame")
+        primary.grid(row=0,column=0,sticky="w")
+        auxiliary=ttk.Frame(play_row,style="Player.TFrame")
+        auxiliary.grid(row=0,column=1,sticky="e")
+        summary=ttk.Frame(dock,style="Player.TFrame")
+        summary.pack(fill="x",pady=(0,4))
         self.range_label=tk.StringVar(master=self,value="")
-        ttk.Label(dock,textvariable=self.range_label,style="Player.TLabel",
-                  font=(FONT[0],10,"bold")).pack(side="top",anchor="w",pady=(0,6))
+        ttk.Label(summary,textvariable=self.range_label,style="Player.TLabel",
+                  font=(FONT[0],10,"bold")).pack(side="left")
         actions=ttk.Frame(dock,style="Player.TFrame")
         actions.pack(fill="x")
         ttk.Label(actions,text="开始",style="Player.TLabel").pack(side="left",padx=(0,5))
@@ -1415,26 +1541,50 @@ class FullscreenPlayer(tk.Toplevel):
         ttk.Button(actions,text="选此片段并编辑",style="Accent.TButton",command=self.add_clip).pack(side="right")
         ttk.Button(actions,text="选当前帧并编辑",style="Player.TButton",command=self.add_snapshot).pack(side="right",padx=8)
 
-        multi=ttk.Frame(dock,style="Player.TFrame")
-        multi.pack(fill="x",pady=(7,0))
-        ttk.Button(multi,text="暂存此片段  (A)",style="Player.TButton",command=self.stash_clip).pack(side="left")
-        self.undo_button=ttk.Button(multi,text="撤销本次暂存",style="Player.TButton",command=self.undo_stash,state="disabled")
-        self.undo_button.pack(side="left",padx=6)
-        ttk.Label(multi,textvariable=self.stash_label,style="Player.TLabel",foreground="#acd0ff").pack(side="left",padx=7)
-        self.merge_saved_btn=ttk.Button(multi,text="合并并编辑已选片段…",style="Accent.TButton",command=self.merge_saved)
-        self.merge_saved_btn.pack(side="right")
+        # 两个收藏动作同时存在，不切换模式，也不显示文本列表。
+        operations=ttk.Frame(dock,style="Player.TFrame")
+        operations.pack(fill="x",pady=(5,0))
+        merge_ops=ttk.Frame(operations,style="Player.TFrame")
+        merge_ops.pack(side="left")
+        ttk.Button(merge_ops,text="暂存合并 (A)",style="Player.TButton",command=self.stash_clip).pack(side="left")
+        self.merge_saved_btn=ttk.Button(merge_ops,text="合并并编辑…",style="Accent.TButton",command=self.merge_saved)
+        self.merge_saved_btn.pack(side="left",padx=(4,0))
+        delete_ops=ttk.Frame(operations,style="Player.TFrame")
+        delete_ops.pack(side="right")
+        ttk.Button(delete_ops,text="暂存删除 (D)",style="Player.TButton",command=self.stash_removal).pack(side="left")
+        self.remove_saved_btn=ttk.Button(delete_ops,text="剪掉并编辑…",style="Accent.TButton",command=self.remove_saved)
+        self.remove_saved_btn.pack(side="left",padx=(4,0))
+        selection_row=ttk.Frame(dock,style="Player.TFrame")
+        selection_row.pack(fill="x",pady=(5,0))
+        self.remove_mark_btn=ttk.Button(selection_row,text="移除选中标记 (Del)",style="Player.TButton",
+                                        command=self.remove_selected_marker,state="disabled")
+        self.remove_mark_btn.pack(side="right")
+        ttk.Label(selection_row,textvariable=self.stash_label,style="Player.TLabel",foreground="#acd0ff").pack(side="left")
+        ttk.Label(selection_row,textvariable=self.delete_label,style="Player.TLabel",foreground="#ffb8bd").pack(side="left",padx=8)
+        ttk.Label(selection_row,textvariable=self.selected_label,style="Player.TLabel",
+                  foreground="#e4e9ef").pack(side="left",padx=5)
 
-        sw,sh=self.winfo_screenwidth(),self.winfo_screenheight()
         self.preview=VideoPreview(
-            self,max_size=(max(320,sw-30),max(155,sh-295)),fullscreen=True,
+            self,max_size=(max(1,sw-28),max(1,sh//2)),fullscreen=True,
             on_position=lambda pos:self.refresh_timeline(),
             playback_cap=FULLSCREEN_PREVIEW_FPS,audio_var=app.audio_var,
+            controls_host=primary,tools_host=auxiliary,status_host=summary,
         )
         self.preview.pack(fill="both",expand=True,padx=14)
-        self.timeline=RangeTimeline(self.preview,self.seek,self.drag_mark)
-        self.timeline.pack(fill="x",before=self.preview.control_bar)
-        ttk.Label(self.preview.control_bar,text="  ←/→：逐帧   Shift+←/→：1秒",
-                  style="Player.TLabel",foreground="#a6b7c7").pack(side="left",padx=5)
+        self.timeline=RangeTimeline(self.preview,self.seek,self.drag_mark,self.select_marker)
+        # 时间轴先占用底部空间；即使屏幕高度很小，视频也不会挤掉控件。
+        self.timeline.pack(side="bottom",fill="x",before=self.preview.canvas)
+        self.update_idletasks()
+        # 右侧辅助按钮以实测宽度自适应；窄屏时换到下一行，避免被截去。
+        if play_row.winfo_reqwidth()>sw-32:
+            auxiliary.grid_configure(row=1,column=0,columnspan=2,sticky="w",pady=(3,0))
+            if auxiliary.winfo_reqwidth()>sw-32:
+                for group in auxiliary.winfo_children():
+                    group.pack_forget()
+                    group.pack(side="top",anchor="w",pady=(0,2))
+            self.update_idletasks()
+        self.preview.max_size=fullscreen_preview_budget(sw,sh,header.winfo_reqheight(),
+                                                          dock.winfo_reqheight(),self.timeline.winfo_reqheight())
         self.preview.load(self.info,position=position)
         self._traces=[
             (app.in_var,app.in_var.trace_add("write",lambda *_:self.refresh_timeline())),
@@ -1455,6 +1605,9 @@ class FullscreenPlayer(tk.Toplevel):
             self.bind(sequence,lambda e,w=which:self.key(e,lambda:self.mark(w)))
         for sequence in ("<KeyPress-a>","<KeyPress-A>"):
             self.bind(sequence,lambda e:self.key(e,self.stash_clip))
+        for sequence in ("<KeyPress-d>","<KeyPress-D>"):
+            self.bind(sequence,lambda e:self.key(e,self.stash_removal))
+        self.bind("<Delete>",lambda e:self.key(e,self.remove_selected_marker))
         self.preview.canvas.bind("<Double-Button-1>",lambda e:self.close())
         self.deiconify()
         try:
@@ -1481,6 +1634,36 @@ class FullscreenPlayer(tk.Toplevel):
         except ValueError:
             return None
 
+    def current_ranges(self,kind):
+        if kind=="merge":
+            return [(t.start,t.end) for t in self.app.tasks if t.end is not None]
+        return list(self.app.removal_ranges)
+
+    def select_marker(self,selection):
+        self.selected_mark=selection
+        if selection is not None:
+            self.preview.pause()
+        self.refresh_timeline()
+
+    def remove_selected_marker(self):
+        if self.selected_mark is None:
+            return
+        self.preview.pause()
+        kind,index=self.selected_mark
+        if kind=="merge":
+            task_indices=[i for i,t in enumerate(self.app.tasks) if t.end is not None]
+            if 0<=index<len(task_indices):
+                actual=task_indices[index]
+                task=self.app.tasks.pop(actual)
+                self.app.refresh_tasks(min(actual,len(self.app.tasks)-1))
+                self.app.log(f"移除合并标记：{format_time(task.start)} – {format_time(task.end)}")
+        elif kind=="delete" and 0<=index<len(self.app.removal_ranges):
+            start,end=self.app.removal_ranges.pop(index)
+            self.app.log(f"移除删除标记：{format_time(start)} – {format_time(end)}")
+        self.selected_mark=None
+        self.refresh_timeline()
+        self.preview.canvas.focus_set()
+
     def refresh_timeline(self):
         if self._closed or not hasattr(self,"timeline"): return
         times=self.get_range()
@@ -1491,32 +1674,64 @@ class FullscreenPlayer(tk.Toplevel):
             start,end=times
             duration=max(0,end-start)
             self.range_label.set(f"已选范围  {format_time(start)}  —  {format_time(end)}    |    片段时长 {format_time(duration)}    |    当前帧约 {round(self.preview.position*self.info.fps)+1}")
-        saved=[(task.start,task.end) for task in self.app.tasks if task.end is not None]
-        self.timeline.update_times(self.preview.position,start,end,self.info.duration,saved_ranges=saved)
-        self.stash_label.set(f"已选 {len(saved)} 段（蓝色轨道） · 逐段标记后暂存")
+        saved=self.current_ranges("merge")
+        raw_deleted=self.current_ranges("delete")
+        _,kept=split_delete_ranges(self.info.duration,raw_deleted)
+        if self.selected_mark:
+            kind,index=self.selected_mark
+            ranges=saved if kind=="merge" else raw_deleted
+            if not 0<=index<len(ranges):
+                self.selected_mark=None
+        self.timeline.update_times(self.preview.position,start,end,self.info.duration,
+                                   saved_ranges=saved,deleted_ranges=raw_deleted,selected=self.selected_mark)
+        self.stash_label.set(f"蓝：合并 {len(saved)} 段")
+        self.delete_label.set(f"红：删除 {len(raw_deleted)} 段 · 剩余 {format_time(sum(b-a for a,b in kept))}")
+        if self.selected_mark:
+            kind,index=self.selected_mark
+            a,b=(saved if kind=="merge" else raw_deleted)[index]
+            self.selected_label.set(f"选中{'合并' if kind=='merge' else '删除'} #{index+1} · {format_time(a)} - {format_time(b)}")
+        else:
+            self.selected_label.set("点击彩色区间选中")
+        self.remove_mark_btn.configure(state="normal" if self.selected_mark else "disabled")
         self.merge_saved_btn.configure(state="normal" if len(saved)>=2 else "disabled")
-        self.undo_button.configure(state="normal" if self.stashed_tasks else "disabled")
+        self.remove_saved_btn.configure(state="normal" if raw_deleted and kept else "disabled")
 
     def stash_clip(self):
         self.preview.pause()
         task=self.app.stash_current_clip(parent=self)
         if task is not None:
-            self.stashed_tasks.append(task)
+            self.selected_mark=("merge",len(self.current_ranges("merge"))-1)
             self.refresh_timeline()
             self.preview.canvas.focus_set()
 
-    def undo_stash(self):
+    def stash_removal(self):
         self.preview.pause()
-        while self.stashed_tasks:
-            task=self.stashed_tasks.pop()
-            for i,item in enumerate(self.app.tasks):
-                if item is task:
-                    del self.app.tasks[i]
-                    self.app.refresh_tasks(min(i,len(self.app.tasks)-1))
-                    self.app.log(f"撤销暂存：{task.name}")
-                    self.refresh_timeline()
-                    return
+        try:
+            start,end=self.app.marked_range()
+            validate_task(ClipTask("",start,end),self.info)
+            candidate=self.app.removal_ranges+[(start,min(self.info.duration,end))]
+            deleted,kept=split_delete_ranges(self.info.duration,candidate)
+            previous,_=split_delete_ranges(self.info.duration,self.app.removal_ranges)
+            if not kept:
+                raise ValueError("这样会删除整个视频，请缩短当前范围。")
+            if previous==deleted:
+                raise ValueError("该区间已在删除列表中。")
+        except ValueError as exc:
+            messagebox.showwarning("暂存入删除列表",str(exc),parent=self)
+            return
+        self.app.removal_ranges[:]=candidate
+        self.selected_mark=("delete",len(candidate)-1)
         self.refresh_timeline()
+        self.preview.canvas.focus_set()
+
+    def remove_saved(self):
+        self.preview.pause()
+        try:
+            deletion_tasks(self.info,self.app.removal_ranges)
+        except ValueError as exc:
+            messagebox.showwarning("剪掉区间",str(exc),parent=self)
+            return
+        self.close("delete")
 
     def merge_saved(self):
         self.preview.pause()
@@ -1732,10 +1947,10 @@ class MergeRequest:
     overwrite: bool = False
 
 
-def merge_canvas(info,tasks,ext="mp4"):
+def merge_canvas(info,tasks,ext="mp4",allow_single=False):
     """保留各片段像素尺寸，把它们居中放进能容纳所有画面的最小公共画布。"""
-    if len(tasks)<2:
-        raise ValueError("至少选择两个视频片段才能合并。")
+    if len(tasks)<(1 if allow_single else 2):
+        raise ValueError("没有可保留的视频区间。" if allow_single else "至少选择两个视频片段才能合并。")
     sizes=[]
     for task in tasks:
         validate_task(task,info)
@@ -1868,12 +2083,12 @@ def export_merged(info,request,runner,on_progress=None):
     return target
 
 
-def prepare_merged_edit(info,tasks,work,runner,on_progress=None):
+def prepare_merged_edit(info,tasks,work,runner,on_progress=None,allow_single=False):
     """先生成可播放、可二次编辑的无损合并草稿，不产生正式导出文件。"""
     work=Path(work)
     work.mkdir(parents=True,exist_ok=True)
     # 保留所有源音轨供预览，与最终导出是否保留声音无关。
-    canvas=merge_canvas(info,tasks,"gif")
+    canvas=merge_canvas(info,tasks,"gif",allow_single=allow_single)
     total=len(tasks)+1
     parts=[]
     for i,task in enumerate(tasks,1):
@@ -2327,14 +2542,15 @@ def convert_batch(jobs,options,runner,ffmpeg_path="ffmpeg",on_status=None):
 
 class CropEditor(tk.Toplevel):
     """裁剪、马赛克、文字共用一份原视频预览；每个效果独立设置时间。"""
-    def __init__(self,parent,info,task,new_task=True,audio_var=None,merge_mode=False,restore_memory=None):
+    def __init__(self,parent,info,task,new_task=True,audio_var=None,merge_mode=False,restore_memory=None,operation="合并"):
         super().__init__(parent)
         self.withdraw()
         self.transient(parent)
-        self.title("合并视频编辑 · 裁剪、打码与文字" if merge_mode else "第二步 · 裁剪、打码与文字")
+        self.title(f"{operation}视频编辑 · 裁剪、打码与文字" if merge_mode else "第二步 · 裁剪、打码与文字")
         self.configure(bg=BG)
         self.resizable(False,False)
         self.info,self.task=info,task
+        self.operation=operation
         self.result=None
         self.region=task.crop
         self.crop_source_size=(info.width,info.height)
@@ -2348,8 +2564,8 @@ class CropEditor(tk.Toplevel):
         self._time_marks={}
         body=ttk.Frame(self,padding=12)
         body.pack(fill="both",expand=True)
-        ttk.Label(body,text="合并视频 · 整体画面编辑" if merge_mode else "画面编辑",style="Heading.TLabel").pack(anchor="w")
-        ttk.Label(body,text=("预览的是完整合并草稿，裁剪框作用于整个合并视频，效果时间从合并后 00:00 开始。"
+        ttk.Label(body,text=f"{operation}视频 · 整体画面编辑" if merge_mode else "画面编辑",style="Heading.TLabel").pack(anchor="w")
+        ttk.Label(body,text=(f"预览的是完整{operation}草稿，裁剪框作用于整个成片，效果时间从{operation}后 00:00 开始。"
                              if merge_mode else "选择裁剪、马赛克或文字后，拖动框内移动，拖动边角调整大小。"),
                   foreground="#64748b",wraplength=800).pack(anchor="w",pady=(3,7))
 
@@ -2397,7 +2613,7 @@ class CropEditor(tk.Toplevel):
         ttk.Button(buttons,text="+ 文字",command=lambda:self.add_effect("text")).pack(side="left",fill="x",expand=True)
         self.effects_tree=ttk.Treeview(panel,columns=("kind","span"),show="headings",height=3,selectmode="browse")
         self.effects_tree.heading("kind",text="效果")
-        self.effects_tree.heading("span",text="生效区间（合并视频）" if merge_mode else "生效区间（原视频）")
+        self.effects_tree.heading("span",text="生效区间（成片）" if merge_mode else "生效区间（原视频）")
         self.effects_tree.column("kind",width=88,minwidth=70,stretch=False)
         self.effects_tree.column("span",width=218,minwidth=160)
         self.effects_tree.pack(fill="x")
@@ -2421,7 +2637,7 @@ class CropEditor(tk.Toplevel):
             ttk.Label(row,text=label,width=4).pack(side="left")
             ttk.Entry(row,textvariable=var,width=15).pack(side="left",padx=3)
             ttk.Button(row,text="当前帧",command=lambda w=which:self.mark_effect(w)).pack(side="left")
-        self.time_tip=ttk.Label(self.settings,text="时间为合并视频时间，标记终点含当前帧。" if merge_mode else "时间为原视频时间，标记终点含当前帧。",foreground="#64748b",wraplength=285)
+        self.time_tip=ttk.Label(self.settings,text="时间为编辑后成片时间，标记终点含当前帧。" if merge_mode else "时间为原视频时间，标记终点含当前帧。",foreground="#64748b",wraplength=285)
         self.active_var=tk.StringVar(value="")
         self.active_label=ttk.Label(self.settings,textvariable=self.active_var,foreground=GREEN)
         self.preview.on_position=lambda pos:self.update_active_status()
@@ -2854,12 +3070,13 @@ class CropEditor(tk.Toplevel):
         except ValueError as exc:
             messagebox.showwarning("任务配置",str(exc),parent=self)
             return
-        # 只有确认任务才更新“上次裁剪”；取消编辑不会覆盖已有记忆。
-        try:
-            self.crop_store.remember(result.crop,self.crop_source_size)
-        except (OSError,ValueError) as exc:
-            append_log(f"保存裁剪记忆失败：{exc}")
-            messagebox.showwarning("裁剪记忆",f"任务已保存，但无法记忆裁剪框：{exc}",parent=self)
+        # 纯时间剪辑默认全画面，不覆盖历史空间裁剪记忆。
+        if self.operation!="剪辑" or result.crop is not None:
+            try:
+                self.crop_store.remember(result.crop,self.crop_source_size)
+            except (OSError,ValueError) as exc:
+                append_log(f"保存裁剪记忆失败：{exc}")
+                messagebox.showwarning("裁剪记忆",f"任务已保存，但无法记忆裁剪框：{exc}",parent=self)
         self.result=result
         self.close()
 
@@ -3397,7 +3614,7 @@ class MergeDialog(tk.Toplevel):
 class MergedOutputDialog(tk.Toplevel):
     """成片的画面编辑完成后才展示导出参数，返回编辑时保留裁剪和效果。"""
 
-    def __init__(self,app,original_info,draft_info,task,previous=None):
+    def __init__(self,app,original_info,draft_info,task,previous=None,operation="合并"):
         super().__init__(app.root)
         self.withdraw()
         self.transient(app.root)
@@ -3405,10 +3622,11 @@ class MergedOutputDialog(tk.Toplevel):
         self.original_info=original_info
         self.draft_info=draft_info
         self.task=task
+        self.operation=operation
         self.result=None
-        self.title("合并成片 · 导出设置")
+        self.title(f"{operation}成片 · 导出设置")
         self.configure(bg=BG)
-        self.fmt=tk.StringVar(master=self,value=previous.ext if previous else app.video_format.get())
+        self.fmt=tk.StringVar(master=self,value=previous.ext if previous else ("mp4" if operation=="剪辑" else app.video_format.get()))
         self.name=tk.StringVar(master=self,value=previous.target.stem if previous else task.name)
         self.directory=tk.StringVar(master=self,value=str(previous.target.parent) if previous else
                                     app.outdir_var.get() or str(original_info.path.parent/"output"))
@@ -3419,7 +3637,7 @@ class MergedOutputDialog(tk.Toplevel):
         self.crf=tk.StringVar(master=self,value=str(previous.crf) if previous else app.crf_var.get())
         body=ttk.Frame(self,padding=15)
         body.pack(fill="both",expand=True)
-        ttk.Label(body,text="导出合并后的完整视频",style="Heading.TLabel").pack(anchor="w")
+        ttk.Label(body,text=f"导出{operation}后的完整视频",style="Heading.TLabel").pack(anchor="w")
         w,h=(draft_info.width,draft_info.height) if task.crop is None else task.crop[2:4]
         ttk.Label(body,text=f"时长约 {format_time(task.end-task.start)}  ·  裁剪尺寸 {w} × {h}  ·  整体效果 {len(task.effects)} 项",
                   foreground="#64748b").pack(anchor="w",pady=(3,10))
@@ -3451,7 +3669,7 @@ class MergedOutputDialog(tk.Toplevel):
         self.width_entry=ttk.Entry(quality,textvariable=self.width,width=7)
         self.width_entry.pack(side="left",padx=4)
         ttk.Label(quality,text="留空=原始",foreground="#64748b").pack(side="left")
-        ttk.Label(body,text="原始片段与合并草稿不会被覆盖；确认后才生成正式文件。",foreground="#64748b").pack(anchor="w",pady=(8,0))
+        ttk.Label(body,text="原视频不会被覆盖；确认后才生成正式文件。",foreground="#64748b").pack(anchor="w",pady=(8,0))
         buttons=ttk.Frame(body)
         buttons.pack(fill="x",pady=(10,0))
         ttk.Button(buttons,text="返回编辑",command=self.destroy).pack(side="right")
@@ -3474,13 +3692,13 @@ class MergedOutputDialog(tk.Toplevel):
         self.width_entry.configure(state="disabled" if mp4 else "normal")
 
     def browse(self):
-        directory=filedialog.askdirectory(parent=self,title="选择合并成片输出目录")
+        directory=filedialog.askdirectory(parent=self,title=f"选择{self.operation}成片输出目录")
         if directory:self.directory.set(directory)
 
     def confirm(self):
         ext=self.fmt.get()
         try:
-            name=self.name.get().strip() or self.original_info.path.stem+"_合并"
+            name=self.name.get().strip() or self.original_info.path.stem+"_"+self.operation
             filename=output_name(ClipTask(name,0,1),self.original_info,ext)
             directory=Path(self.directory.get().strip() or self.original_info.path.parent/"output").expanduser().resolve()
             settings=MergedOutput(directory/filename,ext,
@@ -3490,7 +3708,7 @@ class MergedOutputDialog(tk.Toplevel):
                 keep_audio=ext=="mp4" and self.audio.get(),overwrite=self.overwrite.get())
             validate_merged_output(self.original_info,self.draft_info,self.task,settings)
         except (ValueError,OSError) as exc:
-            messagebox.showwarning("合并导出设置",str(exc),parent=self)
+            messagebox.showwarning(f"{self.operation}导出设置",str(exc),parent=self)
             return
         if settings.target.exists() and settings.overwrite:
             if not messagebox.askyesno("覆盖输出",f"确定覆盖现有文件？\n{settings.target}",parent=self):return
@@ -3523,6 +3741,7 @@ class VideoClipApp:
         self.root=root
         self.info=None
         self.tasks=[]
+        self.removal_ranges=[]
         self.events=queue.Queue()
         self.probing=False
         self.runner=None
@@ -3609,32 +3828,14 @@ class VideoClipApp:
         viewer_header=ttk.Frame(left)
         viewer_header.pack(fill="x",pady=(0,5))
         ttk.Label(viewer_header,text="视频预览",style="Subheading.TLabel").pack(side="left")
-        ttk.Button(viewer_header,text="全屏选段 / 截图  F11",command=self.open_fullscreen).pack(side="right")
+        ttk.Button(viewer_header,text="全屏剪辑 / 截图  F11",style="Accent.TButton",command=self.open_fullscreen).pack(side="right")
         self.preview=VideoPreview(left,max_size=(max(390,min(810,int(sw*.60)-75)),
-                                                  max(145,min(395,sh-505))),audio_var=self.audio_var)
+                                                  max(145,min(425,sh-480))),audio_var=self.audio_var)
         self.preview.pack(fill="x",pady=(0,6))
         self.preview.canvas.bind("<Double-Button-1>",lambda event:self.open_fullscreen())
-        selection=ttk.Labelframe(left,text="第一步 · 选择片段或截图",padding=10)
-        selection.pack(fill="x",pady=(5,0))
-        row1=ttk.Frame(selection)
-        row1.pack(fill="x",pady=(0,5))
+        # 选段时间变量仍与全屏窗口共享，但主窗口不再重复展示选段表单。
         self.in_var=tk.StringVar(value="00:00:00.000")
         self.out_var=tk.StringVar(value="00:00:00.000")
-        ttk.Label(row1,text="开始").pack(side="left")
-        ttk.Entry(row1,textvariable=self.in_var,width=15).pack(side="left",padx=5)
-        ttk.Button(row1,text="设为当前帧",command=self.mark_in).pack(side="left")
-        ttk.Label(row1,text="   结束").pack(side="left")
-        ttk.Entry(row1,textvariable=self.out_var,width=15).pack(side="left",padx=5)
-        ttk.Button(row1,text="设为当前帧",command=self.mark_out).pack(side="left")
-        row2=ttk.Frame(selection)
-        row2.pack(fill="x",pady=(3,0))
-        ttk.Button(row2,text="用全视频范围",command=self.whole_range).pack(side="left")
-        ttk.Button(row2,text="添加当前帧截图",command=self.new_snapshot).pack(side="right")
-        ttk.Button(row2,text="添加片段并编辑",style="Accent.TButton",command=self.new_clip).pack(side="right",padx=(0,6))
-        row3=ttk.Frame(selection)
-        row3.pack(fill="x",pady=(6,0))
-        ttk.Button(row3,text="暂存此片段",command=self.stash_current_clip).pack(side="left")
-        ttk.Label(row3,text="连续标记多段并暂存，再点合并并编辑。",foreground="#64748b",wraplength=430).pack(side="left",padx=6)
 
         tasks_box=ttk.Labelframe(right,text="任务列表",padding=8)
         tasks_box.pack(fill="both",expand=True)
@@ -3786,7 +3987,7 @@ class VideoClipApp:
         if not path:
             messagebox.showinfo("请选择视频","请浏览或输入视频路径。",parent=self.root)
             return
-        if self.tasks and not messagebox.askyesno("更换视频","打开其他视频将清空当前任务列表，是否继续？",parent=self.root):
+        if (self.tasks or self.removal_ranges) and not messagebox.askyesno("更换视频","打开其他视频将清空当前任务和待剪区间，是否继续？",parent=self.root):
             return
         self.preview.pause()
         self.probing=True
@@ -3907,6 +4108,8 @@ class VideoClipApp:
                 elif player.action=="merge":
                     if self.begin_merge():break
                     # 合并设置取消后自动返回全屏继续选段。
+                elif player.action=="delete":
+                    if self.begin_removal():break
                 else:
                     break
                 # 编辑后回到全屏，继续选下一段；按 Esc/F11 返回任务列表。
@@ -4021,6 +4224,21 @@ class VideoClipApp:
         finally:self.merge_modal=None
         tasks=dialog.result
         if tasks is None:return False
+        return self.begin_draft(tasks,operation="合并")
+
+    def begin_removal(self):
+        if not self.require_video():return False
+        self.preview.pause()
+        try:
+            tasks=deletion_tasks(self.info,list(self.removal_ranges))
+            deleted,_=split_delete_ranges(self.info.duration,self.removal_ranges)
+        except ValueError as exc:
+            messagebox.showwarning("剪掉区间",str(exc),parent=self.root)
+            return False
+        self.log(f"剪掉 {len(deleted)} 段，保留 {len(tasks)} 段，预计成片 {format_time(sum(t.end-t.start for t in tasks))}")
+        return self.begin_draft(tasks,operation="剪辑")
+
+    def begin_draft(self,tasks,operation="合并"):
         info=self.info
         # 优先用输出所在磁盘放草稿；若该路径还不存在，使用已有的源文件目录。
         preferred=Path(self.outdir_var.get().strip() or info.path.parent/"output").expanduser().resolve()
@@ -4029,12 +4247,12 @@ class VideoClipApp:
         runner=self.runner
         total=len(tasks)+1
         self.progress.configure(value=0,maximum=total)
-        self.progress_var.set(f"0/{total} 正在准备合并预览……")
+        self.progress_var.set(f"0/{total} 正在准备{operation}预览……")
         self.export_button.configure(state="disabled")
         self.merge_button.configure(state="disabled")
         self.cancel_button.configure(state="normal")
         self.sync_export_audio()
-        self.log(f"准备合并 {len(tasks)} 段的无损编辑草稿（尚未正式导出）")
+        self.log(f"准备{operation}草稿：按顺序连接 {len(tasks)} 段，尚未正式导出。")
         def worker():
             workspace=None
             try:
@@ -4043,10 +4261,10 @@ class VideoClipApp:
                 except OSError:
                     workspace=tempfile.TemporaryDirectory(prefix="clip_merge_edit_",ignore_cleanup_errors=True)
                 draft_info=prepare_merged_edit(info,tasks,Path(workspace.name),runner,
-                    lambda i,n,desc:self.events.put(("progress",(i,n,desc))))
+                    lambda i,n,desc:self.events.put(("progress",(i,n,desc))),allow_single=operation=="剪辑")
                 runner.check()
                 # 由界面接管临时草稿的生命周期，直至确认导出或取消编辑。
-                self.events.put(("merge_draft_ready",(workspace,info,draft_info)))
+                self.events.put(("merge_draft_ready",(workspace,info,draft_info,operation)))
                 workspace=None
             except ExportCancelled as exc:
                 self.events.put(("export_cancelled",str(exc)))
@@ -4057,31 +4275,33 @@ class VideoClipApp:
         threading.Thread(target=worker,daemon=True).start()
         return True
 
-    def edit_merged_draft(self,workspace,original_info,draft_info):
+    def edit_merged_draft(self,workspace,original_info,draft_info,operation="合并"):
         """草稿准备好后弹出完整视频编辑器；只有最终确认才启动正式导出。"""
         preview_workers=[]
-        task=ClipTask(original_info.path.stem+"_合并",0,draft_info.duration)
+        task=ClipTask(original_info.path.stem+"_"+operation,0,draft_info.duration)
         self.runner=None
         self.cancel_button.configure(state="disabled")
         self.sync_export_audio()
-        self.progress_var.set("合并草稿已准备，正在编辑完整视频")
-        self.log(f"合并草稿：{draft_info.width}×{draft_info.height} · {format_time(draft_info.duration)}")
+        self.progress_var.set(f"{operation}草稿已准备，正在编辑完整视频")
+        self.log(f"{operation}草稿：{draft_info.width}×{draft_info.height} · {format_time(draft_info.duration)}")
         handed_off=False
         first_edit=True
         try:
             while True:
-                editor=CropEditor(self.root,draft_info,task,new_task=False,audio_var=self.audio_var,merge_mode=True,restore_memory=first_edit)
+                # 时间剪辑默认不应用上次画面裁剪，避免无意丢掉画面；预设仍可手动应用。
+                editor=CropEditor(self.root,draft_info,task,new_task=False,audio_var=self.audio_var,merge_mode=True,
+                                  restore_memory=first_edit and operation=="合并",operation=operation)
                 first_edit=False
                 preview_workers.append(editor.preview._worker)
                 self.merge_modal=editor
                 try:self.root.wait_window(editor)
                 finally:self.merge_modal=None
                 if editor.result is None:
-                    self.progress_var.set("已取消合并编辑，原片段保留")
-                    self.log("已取消合并编辑，没有生成正式输出。")
+                    self.progress_var.set(f"已取消{operation}编辑，原视频与区间标记保留")
+                    self.log(f"已取消{operation}编辑，没有生成正式输出。")
                     return
                 task=editor.result
-                output_dialog=MergedOutputDialog(self,original_info,draft_info,task)
+                output_dialog=MergedOutputDialog(self,original_info,draft_info,task,operation=operation)
                 self.merge_modal=output_dialog
                 try:self.root.wait_window(output_dialog)
                 finally:self.merge_modal=None
@@ -4093,10 +4313,10 @@ class VideoClipApp:
             self.runner=ExportRunner(lambda line:self.events.put(("log",line)))
             runner=self.runner
             self.progress.configure(value=0,maximum=1)
-            self.progress_var.set("正在导出编辑后的合并成片……")
+            self.progress_var.set(f"正在导出编辑后的{operation}成片……")
             self.cancel_button.configure(state="normal")
             self.sync_export_audio()
-            self.log(f"确认导出合并成片（{'保留原声' if settings.keep_audio else '静音'}）：{settings.target}")
+            self.log(f"确认导出{operation}成片（{'保留原声' if settings.keep_audio else '静音'}）：{settings.target}")
             def worker():
                 try:
                     output=export_edited_merge(original_info,draft_info,task,settings,runner)
@@ -4144,6 +4364,7 @@ class VideoClipApp:
                 self.open_button.configure(state="normal")
                 self.info=value
                 self.tasks.clear()
+                self.removal_ranges.clear()
                 self.refresh_tasks()
                 self.path_var.set(str(value.path))
                 self.outdir_var.set(str(value.path.parent/"output"))
@@ -4168,7 +4389,7 @@ class VideoClipApp:
                 self.progress.configure(value=i)
                 self.progress_var.set(f"{i}/{n} 已完成：{name}")
             elif kind=="merge_draft_ready":
-                workspace,original_info,draft_info=value
+                workspace,original_info,draft_info,operation=value
                 cancelled=self.runner is not None and self.runner.cancelled.is_set()
                 self.runner=None
                 if self.closing:
@@ -4181,14 +4402,14 @@ class VideoClipApp:
                     self.merge_button.configure(state="normal")
                     self.cancel_button.configure(state="disabled")
                     self.sync_export_audio()
-                    self.progress_var.set("已取消合并预览")
+                    self.progress_var.set(f"已取消{operation}预览")
                     continue
-                try:self.edit_merged_draft(workspace,original_info,draft_info)
+                try:self.edit_merged_draft(workspace,original_info,draft_info,operation=operation)
                 except Exception as exc:
                     # edit_merged_draft 自己清理还未移交给导出线程的草稿。
-                    self.log(f"合并编辑失败：{exc}")
-                    self.progress_var.set("合并编辑失败")
-                    messagebox.showerror("合并编辑失败",str(exc),parent=self.root)
+                    self.log(f"{operation}编辑失败：{exc}")
+                    self.progress_var.set(f"{operation}编辑失败")
+                    messagebox.showerror(f"{operation}编辑失败",str(exc),parent=self.root)
             elif kind in ("export_done","export_cancelled","export_error"):
                 self.runner=None
                 self.export_button.configure(state="normal")
